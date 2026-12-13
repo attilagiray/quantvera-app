@@ -7,6 +7,30 @@ import streamlit as st
 from fpdf import FPDF
 
 st.set_page_config(page_title="QuantVera Suite", page_icon="⚡", layout="wide")
+def check_password():
+    secret_pw = st.secrets.get("app_password", "")
+    if not secret_pw:
+        return True
+    if st.session_state.get("auth_ok"):
+        return True
+
+    st.subheader("🔒 QuantVera Suite — Erişim Doğrulaması")
+    st.caption("Bu uygulama kurumsal sunum ve yetkili kullanıcı erişimine açıktır.")
+    with st.form("login_form"):
+        pw_input = st.text_input("Erişim Şifresi", type="password")
+        submitted = st.form_submit_button("Giriş Yap")
+
+    if submitted:
+        if pw_input == secret_pw:
+            st.session_state["auth_ok"] = True
+            st.rerun()
+        else:
+            st.error("Hatalı erişim şifresi. Lütfen tekrar deneyin.")
+    return False
+
+
+if not check_password():
+    st.stop()
 
 
 def fmt_tr(val, decimals=0):
