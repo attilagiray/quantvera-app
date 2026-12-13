@@ -8,7 +8,7 @@ from fpdf import FPDF
 st.set_page_config(page_title="QuantVera Suite", page_icon="⚡", layout="wide")
 
 
-st.cache_data
+@st.cache_data
 
 
 def make_pdf(title, lines):
