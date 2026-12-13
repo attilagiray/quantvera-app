@@ -129,4 +129,4 @@ def make_pdf(title, subtitle, metrics, headers, rows, total_row=None, notes=None
     y_foot = pdf.get_y()
     pdf.line(15, y_foot, 195, y_foot)
     pdf.ln(2)
-    pdf.set_font(font_name
+    pdf.set_font(font_name)
