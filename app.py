@@ -136,98 +136,211 @@ def make_pdf(title, subtitle, metrics, headers, rows, total_row=None, notes=None
     return bytes(pdf.output())
 
 
+def compute_vpp_shapley(kgup_mat, act_mat, ptf, smf):
+    n = kgup_mat.shape[1]
+    c_pos = ptf - 0.97 * min(ptf, smf)
+    c_neg = 1.03 * max(ptf, smf) - ptf
+    kup_rate = 0.03 * max(ptf, smf)
+
+    def coalition_cost(idx):
+        if len(idx) == 0:
+            return 0.0
+        k = kgup_mat[:, idx].sum(axis=1)
+        a = act_mat[:, idx].sum(axis=1)
+        dev = a - k
+        edt = c_pos * np.maximum(0.0, dev) + c_neg * np.maximum(0.0, -dev)
+        kup = kup_rate * np.maximum(0.0, np.abs(dev) - 0.10 * k)
+        return float((edt + kup).sum())
+
+    alone = np.array([coalition_cost([i]) for i in range(n)])
+    grand_cost = coalition_cost(list(range(n)))
+    total_saving = float(alone.sum() - grand_cost)
+
+    if n <= 10:
+        method = "Tam Shapley (Kesin Çözüm)"
+        v = {
+            sub: (0.0 if not sub else float(alone[list(sub)].sum() - coalition_cost(list(sub))))
+            for r in range(n + 1)
+            for sub in itertools.combinations(range(n), r)
+        }
+        sh = np.zeros(n)
+        for i in range(n):
+            others = [p for p in range(n) if p != i]
+            for r in range(n):
+                w = math.factorial(r) * math.factorial(n - r - 1) / math.factorial(n)
+                for s in itertools.combinations(others, r):
+                    sh[i] += w * (v[tuple(sorted(s + (i,)))] - v[s])
+    else:
+        method = "Monte Carlo Shapley (1.500 Permütasyon)"
+        rng = np.random.default_rng(42)
+        n_perm = 1500
+        sh = np.zeros(n)
+        for _ in range(n_perm):
+            perm = rng.permutation(n)
+            prev_val = 0.0
+            active = []
+            for player in perm:
+                active.append(player)
+                curr_val = float(alone[active].sum() - coalition_cost(active))
+                sh[player] += curr_val - prev_val
+                prev_val = curr_val
+        sh /= n_perm
+
+    return alone, sh, total_saving, method
+
+
+def sample_osos_csv():
+    sample_df = pd.DataFrame([
+        {"Saat": "2026-10-01 10:00", "Tesis": "OSB_Fabrika_1", "KGUP_MWh": 12.0, "Gerceklesen_MWh": 9.5},
+        {"Saat": "2026-10-01 10:00", "Tesis": "OSB_Fabrika_2", "KGUP_MWh": 10.0, "Gerceklesen_MWh": 8.0},
+        {"Saat": "2026-10-01 10:00", "Tesis": "OSB_Cati_GES_1", "KGUP_MWh": 8.0, "Gerceklesen_MWh": 11.2},
+        {"Saat": "2026-10-01 10:00", "Tesis": "OSB_Fabrika_3", "KGUP_MWh": 15.0, "Gerceklesen_MWh": 16.8},
+        {"Saat": "2026-10-01 11:00", "Tesis": "OSB_Fabrika_1", "KGUP_MWh": 14.0, "Gerceklesen_MWh": 11.0},
+        {"Saat": "2026-10-01 11:00", "Tesis": "OSB_Fabrika_2", "KGUP_MWh": 11.0, "Gerceklesen_MWh": 13.5},
+        {"Saat": "2026-10-01 11:00", "Tesis": "OSB_Cati_GES_1", "KGUP_MWh": 9.5, "Gerceklesen_MWh": 11.0},
+        {"Saat": "2026-10-01 11:00", "Tesis": "OSB_Fabrika_3", "KGUP_MWh": 16.0, "Gerceklesen_MWh": 14.2},
+    ])
+    return sample_df.to_csv(index=False).encode("utf-8-sig")
+
+
 tab1, tab2, tab3 = st.tabs(["1. EPİAŞ VPP & Shapley", "2. AI Act Denetimi", "3. Uydu dMRV Karbon"])
 
 with tab1:
     st.subheader("⚡ EPİAŞ VPP & Shapley Gölge Uzlaştırma")
-    c1, c2, c3 = st.columns(3)
-    cap = c1.slider("GES Gücü (MW)", 10, 100, 20, 5)
-    smf = c2.slider("SMF Fiyatı (TL/MWh)", 2500, 4500, 3200, 100)
-    fee = c3.slider("Komisyon (%)", 5, 35, 20, 5)
-
-    sites = ["GES_1 (Konya)", "GES_2 (Konya)", "GES_3 (Aksaray)", "RES_4 (İzmir)"]
-    sc = cap / 20.0
-    kgup = np.array([10.0, 10.0, 8.0, 12.0]) * sc * 4
-    act = np.array([8.0, 8.0, 6.0, 16.5]) * sc * 4
-    ptf = 2500.0
-
-    def cost(idx):
-        if not idx:
-            return 0.0
-        k, a = kgup[idx].sum(), act[idx].sum()
-        dev = a - k
-        c_pos = ptf - 0.97 * min(ptf, smf)
-        c_neg = 1.03 * max(ptf, smf) - ptf
-        edt = c_pos * max(0.0, dev) + c_neg * max(0.0, -dev)
-        kup = 0.03 * max(ptf, smf) * max(0.0, abs(dev) - 0.10 * k)
-        return float(edt + kup)
-
-    n = len(sites)
-    alone = np.array([cost([i]) for i in range(n)])
-    v = {
-        sub: (0.0 if not sub else alone[list(sub)].sum() - cost(list(sub)))
-        for r in range(n + 1)
-        for sub in itertools.combinations(range(n), r)
-    }
-    sh = np.zeros(n)
-    for i in range(n):
-        others = [p for p in range(n) if p != i]
-        for r in range(n):
-            w = math.factorial(r) * math.factorial(n - r - 1) / math.factorial(n)
-            for s in itertools.combinations(others, r):
-                sh[i] += w * (v[tuple(sorted(s + (i,)))] - v[s])
-
-    sav = v[tuple(range(n))]
-    net_sh = sh * (1 - fee / 100.0)
-    alone_r = np.round(alone)
-    net_sh_r = np.round(net_sh)
-    net_pay_r = alone_r - net_sh_r
-
-    df1 = pd.DataFrame({
-        "Tesis": sites,
-        "Bireysel Ceza (TL)": alone_r,
-        "Shapley İndirimi (TL)": net_sh_r,
-        "Net Ödeme (TL)": net_pay_r,
-    })
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Bireysel Toplam", f"{fmt_tr(alone_r.sum())} TL")
-    m2.metric("VPP Sinerji Tasarrufu", f"{fmt_tr(sav)} TL")
-    m3.metric("Toplayıcı Geliri", f"{fmt_tr(sav * fee / 100)} TL")
-
-    fig = go.Figure([
-        go.Bar(name="Bireysel Ceza", x=df1["Tesis"], y=df1["Bireysel Ceza (TL)"]),
-        go.Bar(name="Shapley Net Ödeme", x=df1["Tesis"], y=df1["Net Ödeme (TL)"]),
-    ])
-    fig.update_layout(barmode="group", height=320)
-    st.plotly_chart(fig, use_container_width=True)
-    st.dataframe(df1, use_container_width=True)
-
-    vpp_pdf = make_pdf(
-        title="VPP Shapley Uzlaştırma Raporu",
-        subtitle="EPİAŞ Dengesizlik Havuzu ve Koalisyonel Adil Dağıtım Özeti",
-        metrics=[
-            ("Bireysel Toplam Ceza", f"{fmt_tr(alone_r.sum())} TL"),
-            ("VPP Sinerji Tasarrufu", f"{fmt_tr(sav)} TL"),
-            ("Toplayıcı Geliri", f"{fmt_tr(sav * fee / 100)} TL"),
-        ],
-        headers=["Tesis", "Bireysel Ceza (TL)", "Shapley İndirimi (TL)", "Net Ödeme (TL)"],
-        rows=[
-            [sites[i], fmt_tr(alone_r[i]), fmt_tr(net_sh_r[i]), fmt_tr(net_pay_r[i])]
-            for i in range(n)
-        ],
-        total_row=[
-            "TOPLAM",
-            fmt_tr(alone_r.sum()),
-            fmt_tr(net_sh_r.sum()),
-            fmt_tr(net_pay_r.sum()),
-        ],
-        notes=[
-            f"Senaryo Parametreleri: GES Gücü {cap} MW | PTF 2.500 TL/MWh | SMF {fmt_tr(smf)} TL/MWh | Komisyon %{fee}",
-            "Negatif Net Ödeme değeri, portföyü dengeleyen tesisin hak ettiği net primi ifade eder.",
-        ],
-        col_widths=(50, 43, 45, 42),
+    data_mode = st.radio(
+        "Veri Kaynağı:",
+        ["Demo Senaryosu (Sürgüler)", "Gerçek OSB OSOS Verisi Yükle (CSV / Excel)"],
+        horizontal=True,
     )
-    st.download_button("📄 VPP Raporu İndir (PDF)", vpp_pdf, "vpp_rapor.pdf", "application/pdf")
+
+    ready_vpp = True
+    ptf = 2500.0
+    hour_count = 1
+    scenario_note = ""
+
+    if data_mode == "Demo Senaryosu (Sürgüler)":
+        c1, c2, c3 = st.columns(3)
+        cap = c1.slider("GES Gücü (MW)", 10, 100, 20, 5)
+        smf = c2.slider("SMF Fiyatı (TL/MWh)", 2500, 4500, 3200, 100)
+        fee = c3.slider("Komisyon (%)", 5, 35, 20, 5)
+
+        sites = ["GES_1 (Konya)", "GES_2 (Konya)", "GES_3 (Aksaray)", "RES_4 (İzmir)"]
+        sc = cap / 20.0
+        kgup_mat = (np.array([10.0, 10.0, 8.0, 12.0]) * sc * 4).reshape(1, -1)
+        act_mat = (np.array([8.0, 8.0, 6.0, 16.5]) * sc * 4).reshape(1, -1)
+        scenario_note = f"Demo Senaryosu: GES Gücü {cap} MW | PTF {fmt_tr(ptf)} TL/MWh | SMF {fmt_tr(smf)} TL/MWh | Komisyon %{fee}"
+    else:
+        c1, c2, c3 = st.columns(3)
+        ptf = c1.slider("PTF Fiyatı (TL/MWh)", 1500, 4000, 2500, 100)
+        smf = c2.slider("SMF Fiyatı (TL/MWh)", 2000, 5000, 3200, 100)
+        fee = c3.slider("Komisyon (%)", 5, 35, 20, 5)
+
+        u1, u2 = st.columns([3, 1])
+        uploaded = u1.file_uploader(
+            "OSB Saatlik OSOS Dosyası (Gerekli sütunlar: Tesis, KGUP_MWh, Gerceklesen_MWh | Opsiyonel: Saat)",
+            type=["csv", "xlsx"],
+        )
+        u2.write("")
+        u2.write("")
+        u2.download_button(
+            "📥 Örnek Şablon (CSV)",
+            sample_osos_csv(),
+            "ornek_osb_osos.csv",
+            "text/csv",
+        )
+
+        if uploaded is None:
+            st.info("Hesaplama için CSV veya Excel dosyanızı yükleyin. Formatı test etmek için sağdaki **Örnek Şablon (CSV)** dosyasını indirip yükleyebilirsiniz.")
+            ready_vpp = False
+        else:
+            try:
+                if uploaded.name.lower().endswith(".xlsx"):
+                    raw_df = pd.read_excel(uploaded)
+                else:
+                    raw_df = pd.read_csv(uploaded, sep=None, engine="python")
+                raw_df.columns = [str(c).strip() for c in raw_df.columns]
+                req_cols = {"Tesis", "KGUP_MWh", "Gerceklesen_MWh"}
+                missing = req_cols - set(raw_df.columns)
+                if missing:
+                    st.error(f"Eksik sütun(lar): {', '.join(sorted(missing))}. Lütfen örnek şablondaki sütun adlarını kullanın.")
+                    ready_vpp = False
+                else:
+                    if "Saat" not in raw_df.columns:
+                        raw_df["Saat"] = "Genel"
+                    raw_df["KGUP_MWh"] = pd.to_numeric(raw_df["KGUP_MWh"], errors="coerce").fillna(0.0)
+                    raw_df["Gerceklesen_MWh"] = pd.to_numeric(raw_df["Gerceklesen_MWh"], errors="coerce").fillna(0.0)
+
+                    piv_k = raw_df.pivot_table(index="Saat", columns="Tesis", values="KGUP_MWh", aggfunc="sum", fill_value=0.0)
+                    piv_a = raw_df.pivot_table(index="Saat", columns="Tesis", values="Gerceklesen_MWh", aggfunc="sum", fill_value=0.0)
+                    sites = list(piv_k.columns)
+                    if len(sites) < 2:
+                        st.warning("VPP havuz sinerjisi hesaplamak için dosyada en az 2 farklı tesis yer almalıdır.")
+                        ready_vpp = False
+                    else:
+                        kgup_mat = piv_k.to_numpy(dtype=float)
+                        act_mat = piv_a.to_numpy(dtype=float)
+                        hour_count = kgup_mat.shape[0]
+                        scenario_note = (
+                            f"OSB OSOS Verisi ({uploaded.name}): {len(sites)} Tesis | {hour_count} Saatlik Dilim | "
+                            f"PTF {fmt_tr(ptf)} TL/MWh | SMF {fmt_tr(smf)} TL/MWh | Komisyon %{fee}"
+                        )
+            except Exception as e:
+                st.error(f"Dosya okunurken hata oluştu: {e}")
+                ready_vpp = False
+
+    if ready_vpp:
+        alone, sh, sav, sh_method = compute_vpp_shapley(kgup_mat, act_mat, ptf, smf)
+        net_sh = sh * (1 - fee / 100.0)
+        alone_r = np.round(alone)
+        net_sh_r = np.round(net_sh)
+        net_pay_r = alone_r - net_sh_r
+
+        df1 = pd.DataFrame({
+            "Tesis": sites,
+            "Bireysel Ceza (TL)": alone_r,
+            "Shapley İndirimi (TL)": net_sh_r,
+            "Net Ödeme (TL)": net_pay_r,
+        })
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Bireysel Toplam", f"{fmt_tr(alone_r.sum())} TL")
+        m2.metric("VPP Sinerji Tasarrufu", f"{fmt_tr(sav)} TL")
+        m3.metric("Toplayıcı Geliri", f"{fmt_tr(sav * fee / 100)} TL")
+
+        fig = go.Figure([
+            go.Bar(name="Bireysel Ceza", x=df1["Tesis"], y=df1["Bireysel Ceza (TL)"]),
+            go.Bar(name="Shapley Net Ödeme", x=df1["Tesis"], y=df1["Net Ödeme (TL)"]),
+        ])
+        fig.update_layout(barmode="group", height=320)
+        st.plotly_chart(fig, use_container_width=True)
+        st.dataframe(df1, use_container_width=True)
+
+        vpp_pdf = make_pdf(
+            title="VPP Shapley Uzlaştırma Raporu",
+            subtitle="EPİAŞ Dengesizlik Havuzu ve Koalisyonel Adil Dağıtım Özeti",
+            metrics=[
+                ("Bireysel Toplam Ceza", f"{fmt_tr(alone_r.sum())} TL"),
+                ("VPP Sinerji Tasarrufu", f"{fmt_tr(sav)} TL"),
+                ("Toplayıcı Geliri", f"{fmt_tr(sav * fee / 100)} TL"),
+            ],
+            headers=["Tesis", "Bireysel Ceza (TL)", "Shapley İndirimi (TL)", "Net Ödeme (TL)"],
+            rows=[
+                [sites[i], fmt_tr(alone_r[i]), fmt_tr(net_sh_r[i]), fmt_tr(net_pay_r[i])]
+                for i in range(len(sites))
+            ],
+            total_row=[
+                "TOPLAM",
+                fmt_tr(alone_r.sum()),
+                fmt_tr(net_sh_r.sum()),
+                fmt_tr(net_pay_r.sum()),
+            ],
+            notes=[
+                scenario_note,
+                f"Hesaplama Yöntemi: {sh_method}",
+                "Negatif Net Ödeme değeri, portföyü dengeleyen tesisin hak ettiği net primi ifade eder.",
+            ],
+            col_widths=(50, 43, 45, 42),
+        )
+        st.download_button("📄 VPP Raporu İndir (PDF)", vpp_pdf, "vpp_rapor.pdf", "application/pdf")
 
 with tab2:
     st.subheader("🛡️ EU AI Act & OWASP LLM Denetimi")
@@ -321,4 +434,3 @@ with tab3:
         col_widths=(38, 52, 44, 46),
     )
     st.download_button("📄 dMRV Raporu İndir (PDF)", dmrv_pdf, "dmrv_rapor.pdf", "application/pdf")
-       
